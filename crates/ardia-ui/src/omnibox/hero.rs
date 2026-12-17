@@ -12,6 +12,7 @@ use crate::HostCommand;
 use crate::content::toolbar::is_new_tab_page;
 use crate::msg::Msg;
 use crate::omnibox::frame::Variant;
+use crate::omnibox::row_actions::RowActionsMsg;
 use crate::omnibox::view::field_style;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg};
 use crate::primitives::text_input::{InputEvent, SubmitKind};
@@ -139,6 +140,23 @@ impl BrowserWindowView {
     ) {
         let state = std::sync::Arc::clone(&self.state);
         let engine = state.default_search_engine();
+        if self.panel.row_actions.is_some() {
+            let msg = match event {
+                InputEvent::Submit(SubmitKind::Plain) => Some(RowActionsMsg::RunSelected),
+                InputEvent::Cancel => Some(RowActionsMsg::Close),
+                InputEvent::Up => Some(RowActionsMsg::Move(-1)),
+                InputEvent::Down => Some(RowActionsMsg::Move(1)),
+                InputEvent::Tab => return,
+                _ => {
+                    self.panel.row_actions = None;
+                    None
+                }
+            };
+            if let Some(msg) = msg {
+                self.panel_msg(PanelMsg::RowActions(msg), window, cx);
+                return;
+            }
+        }
         if matches!(event, InputEvent::Changed { .. } | InputEvent::Tab)
             && self.panel.is_hero()
             && let Some(tab) = self.panel.hero_tab.clone()
@@ -208,11 +226,49 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn panel_msg(&mut self, msg: PanelMsg, window: &mut Window, cx: &mut Context<Self>) {
+        let had_actions = self.panel.row_actions.is_some();
+        self.panel_msg_now(msg, window, cx);
+        self.follow_row_actions_focus(had_actions, window, cx);
+    }
+
+    fn follow_row_actions_focus(
+        &mut self,
+        had_actions: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_actions = self.panel.row_actions.is_some();
+        if had_actions == has_actions || !self.panel.is_open() {
+            return;
+        }
+        let field = if has_actions {
+            self.panel.action_input.clone()
+        } else {
+            self.panel.input.clone()
+        };
+        crate::primitives::text_input::focus_input(&field, window, cx);
+    }
+
+    fn panel_msg_now(&mut self, msg: PanelMsg, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panel.is_open() {
             return;
         }
         let state = std::sync::Arc::clone(&self.state);
         let engine = state.default_search_engine();
+        let msg = match (self.panel.row_actions.is_some(), msg) {
+            (true, PanelMsg::Key(PanelKey::Next)) => PanelMsg::RowActions(RowActionsMsg::Move(1)),
+            (true, PanelMsg::Key(PanelKey::Previous)) => {
+                PanelMsg::RowActions(RowActionsMsg::Move(-1))
+            }
+            (
+                true,
+                other @ (PanelMsg::Key(_) | PanelMsg::Pick(_) | PanelMsg::Remove(_) | PanelMsg::Go),
+            ) => {
+                self.panel.row_actions = None;
+                other
+            }
+            (_, other) => other,
+        };
         if let PanelMsg::Key(key) = &msg
             && self.panel.queue_key(*key)
         {
@@ -308,6 +364,7 @@ impl BrowserWindowView {
                 }
                 Outcome::Stay
             }
+            PanelMsg::RowActions(msg) => self.panel.row_actions_msg(msg, &engine, cx),
             PanelMsg::SiteControls => {
                 self.dismiss_bar(window, cx);
                 self.emit
@@ -386,6 +443,43 @@ impl BrowserWindowView {
             Outcome::Stay => {}
             Outcome::Close => self.close_panel(window, cx),
             Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::CopyAndDismiss(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.dismiss_bar(window, cx);
+            }
+            Outcome::Background(url) => {
+                self.dismiss_bar(window, cx);
+                let profile = self
+                    .state
+                    .window(self.window_id.as_str())
+                    .map(|w| w.profile_id.clone());
+                self.dispatch(
+                    Action::NewTab {
+                        window: self.window_id.clone(),
+                        tab: ardia_state::NewTab {
+                            url: Some(url),
+                            profile,
+                            background: true,
+                            ..ardia_state::NewTab::default()
+                        },
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Outcome::CloseTab(tab) => {
+                self.host.dispatch(Action::CloseTabs {
+                    tabs: vec![tab],
+                    last_closes_window: false,
+                });
+                let state = self.host.store().snapshot();
+                self.panel
+                    .after_removal(&state, &self.window_id, Self::now(), cx);
+            }
+            Outcome::OpenSettings(url) => {
+                self.dismiss_bar(window, cx);
+                self.open_into(url, Destination::NewTab, window, cx);
+            }
             Outcome::Remove(url) => {
                 let profile = self
                     .state

@@ -45,6 +45,7 @@ pub fn home(command: Command) -> CommandHome {
         | ReopenClosedTab
         | ClearRecentlyClosed
         | FocusCommandBar
+        | ShowActions
         | CloseTab
         | CloseAllTabs
         | CloseDuplicateTabs

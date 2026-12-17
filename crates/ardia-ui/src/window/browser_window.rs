@@ -38,7 +38,8 @@ use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, FindMsg, Msg, RenameTarget};
 use crate::ntp::new_tab_page;
-use crate::omnibox::{CommandPanel, PanelRequest};
+use crate::omnibox::row_actions::RowActionsMsg;
+use crate::omnibox::{CommandPanel, PanelMsg, PanelRequest};
 use crate::popovers::cast::cast_popover;
 use crate::popovers::context_menu::{context_menu_cached, forget_cached_menu};
 use crate::popovers::downloads::downloads;
@@ -410,6 +411,7 @@ impl BrowserWindowView {
                 })
             }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
+            cx.subscribe_in(&panel.action_input, window, Self::on_action_input),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&find_input, window, Self::on_find_input),
             cx.subscribe_in(&replace_input, window, Self::on_replace_input),
@@ -749,6 +751,13 @@ impl BrowserWindowView {
     }
 
     fn sync_input_styles(&mut self, cx: &mut Context<Self>) {
+        let action_style = InputStyle {
+            font_size: ardia_theme::tokens::TypeSize::Body.points(),
+            ..InputStyle::palette(&self.look.p)
+        };
+        self.panel
+            .action_input
+            .update(cx, |input, cx| input.set_style(action_style, cx));
         if self.panel.is_open() {
             let style = crate::omnibox::view::field_style(&self.look, self.panel.variant);
             self.panel
@@ -1293,7 +1302,7 @@ impl BrowserWindowView {
         let find_open = self.find_target().is_some_and(|t| t.live.find.open);
         let stranded = (self.find_input.focus_handle(cx).is_focused(window) && !find_open)
             || (self.replace_input.focus_handle(cx).is_focused(window) && !find_open)
-            || (self.panel.input.focus_handle(cx).is_focused(window) && !self.panel.is_open())
+            || (self.panel.field_focused(window, cx) && !self.panel.is_open())
             || (self.rename_input.focus_handle(cx).is_focused(window) && self.ui.rename.is_none());
         if stranded {
             self.refocus_page(window, cx);
@@ -2540,6 +2549,29 @@ impl BrowserWindowView {
             }
         }
         self.on_store(Topics::ALL, window, cx);
+    }
+
+    fn on_action_input(
+        &mut self,
+        input: &Entity<TextInput>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let msg = match event {
+            InputEvent::Changed { .. } => RowActionsMsg::Query(input.read(cx).text().to_owned()),
+            InputEvent::Submit(SubmitKind::Plain) => RowActionsMsg::RunSelected,
+            InputEvent::Submit(_) => {
+                self.panel.row_actions = None;
+                self.panel_input(event, window, cx);
+                return;
+            }
+            InputEvent::Cancel => RowActionsMsg::Close,
+            InputEvent::Up => RowActionsMsg::Move(-1),
+            InputEvent::Down => RowActionsMsg::Move(1),
+            InputEvent::Tab => return,
+        };
+        self.panel_msg(PanelMsg::RowActions(msg), window, cx);
     }
 
     fn on_panel_input(
@@ -3821,6 +3853,7 @@ impl BrowserWindowView {
     fn field_holds_focus(&self, window: &Window, cx: &App) -> bool {
         [
             self.panel.input.focus_handle(cx),
+            self.panel.action_input.focus_handle(cx),
             self.find_input.focus_handle(cx),
             self.replace_input.focus_handle(cx),
             self.rename_input.focus_handle(cx),
@@ -3851,7 +3884,7 @@ impl BrowserWindowView {
                 .as_ref()
                 .is_none_or(|(prev_tab, _)| prev_tab != peek_tab);
             if changed {
-                let non_hero_field = (self.panel.input.focus_handle(cx).is_focused(window)
+                let non_hero_field = (self.panel.field_focused(window, cx)
                     && !self.panel.is_hero())
                     || self.find_input.focus_handle(cx).is_focused(window)
                     || self.replace_input.focus_handle(cx).is_focused(window)
@@ -3906,8 +3939,8 @@ impl BrowserWindowView {
     }
 
     fn chrome_free_for_page(&self, window: &Window, cx: &App) -> bool {
-        let stale_bar = (!self.panel.is_open() || self.panel.is_hero())
-            && self.panel.input.focus_handle(cx).is_focused(window);
+        let stale_bar =
+            (!self.panel.is_open() || self.panel.is_hero()) && self.panel.field_focused(window, cx);
         match window.focused(cx) {
             None => true,
             Some(focused) => {

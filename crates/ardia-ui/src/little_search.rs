@@ -378,6 +378,14 @@ impl LittleSearchView {
         match outcome {
             Outcome::Close => self.dismiss(window, cx),
             Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::CopyAndDismiss(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.dismiss(window, cx);
+            }
+            Outcome::Background(url) | Outcome::OpenSettings(url) => {
+                self.host.open_in_little_ardia(url);
+                self.dismiss(window, cx);
+            }
             Outcome::Remove(url) => {
                 let profile = window_profile(&self.state, &self.window_id);
                 self.host.dispatch(Action::RemoveHistory { profile, url });
@@ -391,6 +399,7 @@ impl LittleSearchView {
                 self.host.run_app_command(self.window_id.clone(), &id);
             }
             Outcome::Stay
+            | Outcome::CloseTab(_)
             | Outcome::Go { .. }
             | Outcome::Switch { .. }
             | Outcome::Bookmarklet(_)

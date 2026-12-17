@@ -4,7 +4,7 @@ use ardia_state::windows::CommandBarState;
 use ardia_state::{Action, BrowserState, WindowId};
 use ardia_telemetry::consent::Consent;
 use ardia_telemetry::counts::add_for;
-use gpui::{Context, Focusable, Window};
+use gpui::{Context, Window};
 
 use crate::window::browser_window::BrowserWindowView;
 
@@ -113,9 +113,8 @@ impl BarKeyLoss {
 
 impl BrowserWindowView {
     pub(crate) fn bar_key_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = self.panel.is_open()
-            && !self.panel.is_hero()
-            && self.panel.input.focus_handle(cx).is_focused(window);
+        let field =
+            self.panel.is_open() && !self.panel.is_hero() && self.panel.field_focused(window, cx);
         if !window.is_window_active() {
             cx.default_global::<BarKeyLoss>()
                 .lost_key(&self.window_id, field);

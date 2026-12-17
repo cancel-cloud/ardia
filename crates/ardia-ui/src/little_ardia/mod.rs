@@ -456,6 +456,12 @@ impl LittleArdiaWindowView {
             Outcome::Stay => {}
             Outcome::Close => self.dismiss_open_panel(window, cx),
             Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::CopyAndDismiss(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.dismiss_open_panel(window, cx);
+            }
+            Outcome::Background(url) | Outcome::OpenSettings(url) => self.go_to(url, window, cx),
+            Outcome::CloseTab(_) => {}
             Outcome::Remove(url) => {
                 if let Some(profile) = self
                     .state
@@ -682,6 +688,7 @@ impl LittleArdiaWindowView {
             | PanelMsg::SwitchTo(_)
             | PanelMsg::OpenFile
             | PanelMsg::Dictate
+            | PanelMsg::RowActions(_)
             | PanelMsg::SiteControls => Outcome::Stay,
         };
         self.run_panel_outcome(outcome, window, cx);

@@ -16,6 +16,7 @@ mod capture_blocks;
 mod chrome_geometry;
 mod close_tab_entry;
 mod closed_tab_page_focus;
+mod command_actions_keys;
 mod command_bar_appearance;
 mod command_bar_theme;
 mod command_routes;

@@ -9,6 +9,7 @@ pub mod motion;
 pub mod organize;
 pub mod provider_queries;
 pub mod pulse;
+pub mod row_actions;
 mod selection;
 pub mod view;
 
@@ -39,7 +40,7 @@ use ardia_state::omnibox::typed_redirects::TypedRedirects;
 use ardia_state::omnibox::url::{preserve_chrome_scheme, resolve_input};
 use ardia_state::windows::{CommandBarPlacementState, NewTabTarget};
 use ardia_state::{BrowserState, TabId, WindowId};
-use gpui::{AppContext, Entity, Pixels, Point, Window};
+use gpui::{AppContext, Entity, Focusable, Pixels, Point, Window};
 
 use crate::keybindings;
 use crate::primitives::text_input::{InputStyle, TextInput};
@@ -158,6 +159,7 @@ pub enum PanelMsg {
     SiteControls,
     RowsHovered(bool),
     Copying,
+    RowActions(row_actions::RowActionsMsg),
 }
 
 #[derive(Clone, Debug)]
@@ -197,6 +199,10 @@ pub enum Outcome {
     },
     Command(String),
     Copy(String),
+    CopyAndDismiss(String),
+    Background(String),
+    CloseTab(TabId),
+    OpenSettings(String),
     Remove(String),
     Bookmarklet(String),
     Extension {
@@ -268,6 +274,8 @@ pub struct CommandPanel {
     freed_rows_key: Option<String>,
     counted_held_key: Option<String>,
     page_url_copied: bool,
+    pub row_actions: Option<row_actions::RowActions>,
+    pub action_input: Entity<TextInput>,
 }
 
 fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandAction> {
@@ -360,6 +368,7 @@ fn base_actions(incognito: bool) -> Vec<CommandAction> {
         .iter()
         .filter(|spec| !spec.command.id().starts_with("std:"))
         .filter(|spec| !needs_a_window(spec.command))
+        .filter(|spec| spec.command != Command::ShowActions)
         .filter(|spec| !incognito || spec.command != Command::ToggleAdaptiveDarkModeForSite)
         .filter(|spec| spec.variants.is_empty() || spec.chooses.is_some())
         .flat_map(|spec| {
@@ -528,7 +537,14 @@ impl CommandPanel {
             freed_rows_key: None,
             counted_held_key: None,
             page_url_copied: false,
+            row_actions: None,
+            action_input: cx.new(|cx| TextInput::new("Search actions…", cx)),
         }
+    }
+
+    pub fn field_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+            || self.action_input.focus_handle(cx).is_focused(window)
     }
 
     pub fn is_open(&self) -> bool {
@@ -601,6 +617,7 @@ impl CommandPanel {
     }
 
     fn reset_bar(&mut self) {
+        self.row_actions = None;
         self.pending_index = None;
         self.typed.clear();
         self.edited = false;
@@ -2384,6 +2401,96 @@ mod tests {
         assert!(inserted_many("", "git"));
         assert!(!inserted_many("gi", "git"));
         assert!(!inserted_many("git", "gi"));
+    }
+
+    #[gpui::test]
+    fn command_k_actions_act_on_the_selected_row_and_keep_the_query(cx: &mut gpui::TestAppContext) {
+        use row_actions::{RowAction, RowActionsMsg};
+        let (mut state, ids, win, _) = start_world();
+        let url = "https://linkedin.com/";
+        state
+            .apply(
+                ardia_state::actions::Action::RecordVisit {
+                    profile: state.window(win.as_str()).unwrap().profile_id.clone(),
+                    url: url.into(),
+                    title: "LinkedIn".into(),
+                    favicon: None,
+                },
+                15_000,
+                &ids,
+            )
+            .unwrap();
+        let engine = built_in_engines().remove(0);
+        let mut panel = cx.update(CommandPanel::new);
+        panel.open = true;
+        cx.update(|cx| {
+            for end in 1..="link".len() {
+                panel.input.update(cx, |input, cx| {
+                    input.set_text("link"[..end].to_owned(), false, cx)
+                });
+                panel.refresh(&state, &win, false, 20_000, cx);
+            }
+        });
+        let row = panel.selected_index();
+        let text = cx.update(|cx| panel.input.read(cx).text().to_owned());
+        assert_eq!(panel.chosen().and_then(Suggestion::url), Some(url));
+        let send = |panel: &mut CommandPanel, msg: RowActionsMsg| {
+            cx.update(|cx| panel.row_actions_msg(msg, &engine, cx))
+        };
+
+        assert_eq!(send(&mut panel, RowActionsMsg::Toggle), Outcome::Stay);
+        assert!(panel.row_actions.is_some());
+        assert_eq!(panel.actions_row().map(|(at, _)| at), Some(row));
+        panel.split_from = false;
+        send(&mut panel, RowActionsMsg::Query("split".into()));
+        assert!(panel.shown_action_lines().is_empty());
+        send(&mut panel, RowActionsMsg::Query(String::new()));
+        send(&mut panel, RowActionsMsg::Query("new tab".into()));
+        assert_eq!(
+            panel.shown_action_lines().first().map(|l| l.action),
+            Some(RowAction::OpenInNewTab)
+        );
+        send(&mut panel, RowActionsMsg::Close);
+        assert!(panel.row_actions.is_none());
+        assert_eq!(panel.selected_index(), row);
+        assert_eq!(cx.update(|cx| panel.input.read(cx).text().to_owned()), text);
+
+        send(&mut panel, RowActionsMsg::Toggle);
+        assert_eq!(
+            send(&mut panel, RowActionsMsg::Run(RowAction::CopyUrl)),
+            Outcome::CopyAndDismiss(url.into())
+        );
+        assert!(panel.row_actions.is_none());
+        send(&mut panel, RowActionsMsg::Toggle);
+        assert_eq!(
+            send(&mut panel, RowActionsMsg::Run(RowAction::CopyLink)),
+            Outcome::CopyAndDismiss(format!("[LinkedIn]({url})"))
+        );
+        send(&mut panel, RowActionsMsg::Toggle);
+        assert_eq!(
+            send(&mut panel, RowActionsMsg::Run(RowAction::OpenInBackground)),
+            Outcome::Background(url.into())
+        );
+        panel.split_from = true;
+        send(&mut panel, RowActionsMsg::Toggle);
+        assert_eq!(
+            send(&mut panel, RowActionsMsg::Run(RowAction::OpenInSplitView)),
+            Outcome::Go {
+                url: url.into(),
+                disposition: Disposition::Split
+            }
+        );
+        send(&mut panel, RowActionsMsg::Toggle);
+        assert_eq!(
+            send(&mut panel, RowActionsMsg::Run(RowAction::RemoveFromHistory)),
+            Outcome::Remove(url.into())
+        );
+        send(&mut panel, RowActionsMsg::Toggle);
+        send(&mut panel, RowActionsMsg::Toggle);
+        assert!(panel.row_actions.is_none());
+        send(&mut panel, RowActionsMsg::Toggle);
+        panel.close();
+        assert!(panel.row_actions.is_none());
     }
 
     #[gpui::test]

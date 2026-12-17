@@ -33,6 +33,7 @@ pub const BROWSER_CONTEXT: &str = "BrowserWindow";
 pub const SWITCHER_CONTEXT: &str = "TabSwitcher";
 pub const SWITCHER_KEYS: [&str; 6] = ["escape", "enter", "left", "right", "cmd-w", "ctrl-w"];
 pub const LITTLE_CONTEXT: &str = "LittleArdia";
+pub const COMMAND_PANEL_CONTEXT: &str = "CommandPanel";
 pub const SETTINGS_CONTEXT: &str = "SettingsWindow";
 pub const PAGE_FULL_SCREEN_CONTEXT: &str = "PageFullScreen";
 
@@ -526,6 +527,7 @@ pub fn mouse_action_for(id: &str, flags: u64) -> Box<dyn Action> {
 
 fn contexts_for(id: &str) -> &'static [&'static str] {
     match Command::parse_id(id) {
+        Some((Command::ShowActions, _)) => &[COMMAND_PANEL_CONTEXT],
         Some((command, _)) if command.is_app_wide() => &[APP_CONTEXT],
         Some((command, _)) if command.allowed_in_little_ardia() => {
             &[BROWSER_CONTEXT, LITTLE_CONTEXT]
@@ -536,14 +538,19 @@ fn contexts_for(id: &str) -> &'static [&'static str] {
 }
 
 fn predicates() -> Vec<(&'static str, Rc<KeyBindingContextPredicate>)> {
-    [APP_CONTEXT, BROWSER_CONTEXT, LITTLE_CONTEXT]
-        .into_iter()
-        .filter_map(|name| {
-            KeyBindingContextPredicate::parse(name)
-                .ok()
-                .map(|predicate| (name, Rc::new(predicate)))
-        })
-        .collect()
+    [
+        APP_CONTEXT,
+        BROWSER_CONTEXT,
+        LITTLE_CONTEXT,
+        COMMAND_PANEL_CONTEXT,
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        KeyBindingContextPredicate::parse(name)
+            .ok()
+            .map(|predicate| (name, Rc::new(predicate)))
+    })
+    .collect()
 }
 
 pub fn command_bindings(
@@ -1858,6 +1865,54 @@ mod tests {
         assert_eq!(contexts_for("closeAllTabs"), &[BROWSER_CONTEXT]);
         assert_eq!(contexts_for("reload"), &[BROWSER_CONTEXT, LITTLE_CONTEXT]);
         assert!(contexts_for("nope").is_empty());
+        assert_eq!(contexts_for("showActions"), &[COMMAND_PANEL_CONTEXT]);
+    }
+
+    #[gpui::test]
+    fn show_actions_binds_only_inside_the_command_bar_and_follows_a_remap(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let id = Command::ShowActions.id();
+        let default = |platform| {
+            let sources = default_sources(platform, &[]);
+            resolve_bindings(&sources, std::iter::empty())
+        };
+        let mut sources = default_sources(Platform::Mac, &[]);
+        sources.retain(|source| source.id == id);
+        let bar = gpui::KeyContext::parse("ArdiaWindow BrowserWindow CommandPanel").unwrap();
+        let page = gpui::KeyContext::parse("ArdiaWindow BrowserWindow").unwrap();
+        let custom = Shortcut::parse_glyphs("⌥⌘J").unwrap();
+        let overrides = [(id.to_owned(), custom.to_stored())];
+        for (map, chord) in [
+            (default(Platform::Mac), "cmd-k"),
+            (
+                resolve_bindings(&sources, overrides.iter().map(|(k, v)| (k, v))),
+                "cmd-alt-j",
+            ),
+        ] {
+            let bindings = cx.read(|cx| command_bindings_on(Platform::Mac, &sources, &map, cx));
+            let [binding] = bindings.as_slice() else {
+                panic!("expected one binding for {id}");
+            };
+            assert_eq!(
+                binding.keystrokes()[0].inner(),
+                &gpui::Keystroke::parse(chord).unwrap()
+            );
+            let predicate = binding.predicate().unwrap();
+            assert!(predicate.eval(std::slice::from_ref(&bar)));
+            assert!(!predicate.eval(std::slice::from_ref(&page)));
+        }
+
+        let mut state = BrowserState::default();
+        assert_eq!(hint(&state, id).as_deref(), Some("⌘K"));
+        std::sync::Arc::make_mut(&mut state.settings)
+            .shortcuts
+            .insert(id.to_owned(), custom.to_stored());
+        assert_eq!(hint(&state, id), Some(custom.format(Platform::current())));
+        std::sync::Arc::make_mut(&mut state.settings)
+            .shortcuts
+            .insert(id.to_owned(), Vec::new());
+        assert_eq!(hint(&state, id), None);
     }
 
     #[test]

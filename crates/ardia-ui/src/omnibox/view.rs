@@ -1,3 +1,4 @@
+mod actions;
 mod layout;
 mod slots;
 mod suggestions;
@@ -33,6 +34,7 @@ use crate::omnibox::pulse::{
     FILL_DARK, FILL_LIGHT, REST, RING_DARK, RING_LIGHT, RING_WIDTH, RISE_MS, SETTLE_MS, pulse_ink,
     scope_brand_color,
 };
+use crate::omnibox::row_actions::RowActionsMsg;
 use crate::omnibox::{CommandPanel, PanelKey, PanelMsg, other_open_tabs};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, entries_menu, sections};
 use crate::primitives::controls::{IconButton, shadow, tooltip};
@@ -585,8 +587,17 @@ fn suggestion_row(
             this.hover(move |style| style.bg(hover_fill))
         })
         .when(live, |this| {
+            let actions = c.emit.clone();
             this.on_click(move |_, window, cx| {
                 pick.send(Msg::Panel(PanelMsg::Pick(index)), window, cx)
+            })
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                cx.stop_propagation();
+                actions.send(
+                    Msg::Panel(PanelMsg::RowActions(RowActionsMsg::OpenFor(index))),
+                    window,
+                    cx,
+                );
             })
         })
         .child(suggestion_icon(c, s, c.p.text_secondary))
@@ -753,6 +764,95 @@ fn add_chip(c: &Footer, compact: bool) -> AnyElement {
         .into_any_element()
 }
 
+fn actions_chip(c: &Footer, keys: Option<SharedString>, compact: bool) -> AnyElement {
+    let p = c.look.p;
+    let glass = c.look.glass;
+    let emit = c.emit.clone();
+    let group = SharedString::new_static("command-actions-chip");
+    let label = crate::i18n::t("Actions");
+    let tip: SharedString = match &keys {
+        Some(keys) => format!(
+            "{} ({keys})",
+            crate::i18n::t("Show actions for the selected result")
+        ),
+        None => crate::i18n::t("Show actions for the selected result").to_owned(),
+    }
+    .into();
+    div()
+        .id("command-actions")
+        .a11y_button(label)
+        .debug_selector(|| "command-actions".into())
+        .group(group.clone())
+        .relative()
+        .flex_none()
+        .mr(px(COMPACT_PAD))
+        .h(px(CHIP_HEIGHT))
+        .rounded(px(CHIP_HEIGHT / 2.0))
+        .when(!compact, |this| {
+            this.pl(px(CHIP_LEFT)).pr(px(CHIP_RIGHT)).gap(px(CHIP_GAP))
+        })
+        .when(compact, |this| this.w(px(CHIP_HEIGHT)).justify_center())
+        .tooltip(tooltip(tip, &p))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .when(glass, |this| {
+            this.child(native_glass(
+                c,
+                group.clone(),
+                CHIP_HEIGHT / 2.0,
+                GlassStates::TILE,
+            ))
+            .active(move |style| style.bg(p.toolbar_pressed))
+        })
+        .when(!glass, |this| {
+            this.border(px(1.))
+                .border_color(p.chip_border)
+                .hover(move |style| style.bg(p.row_hover))
+                .active(move |style| style.bg(p.toolbar_pressed))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            emit.send(
+                Msg::Panel(PanelMsg::RowActions(RowActionsMsg::Toggle)),
+                window,
+                cx,
+            )
+        })
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .size(px(CHIP_GLYPH_BOX))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    icon(Icon::Ellipsis, CHIP_GLYPH, p.chip_text)
+                        .weight(crate::icon_picker::symbols::SymbolWeight::Medium),
+                ),
+        )
+        .children((!compact).then(|| {
+            div()
+                .debug_selector(|| "command-actions-label".into())
+                .relative()
+                .whitespace_nowrap()
+                .text_size(px(font_panel()))
+                .text_color(p.chip_text)
+                .child(label)
+        }))
+        .children(keys.filter(|_| !compact).map(|keys| {
+            div()
+                .debug_selector(|| "command-actions-keys".into())
+                .relative()
+                .whitespace_nowrap()
+                .text_size(px(font_panel()))
+                .text_color(p.text_secondary)
+                .child(keys)
+        }))
+        .into_any_element()
+}
+
 fn dictate_button(c: &Footer, id: &'static str) -> AnyElement {
     let glyph = hsla(c.look.theme.quiet_bar_glyph());
     let emit = c.emit.clone();
@@ -883,7 +983,13 @@ fn go_button(c: &Footer, compact: bool, icon_only: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn bottom_row(c: &Footer, [left, right]: [f32; 2], add: AnyElement, go: AnyElement) -> AnyElement {
+fn bottom_row(
+    c: &Footer,
+    [left, right]: [f32; 2],
+    add: AnyElement,
+    actions: Option<AnyElement>,
+    go: AnyElement,
+) -> AnyElement {
     let hero = c.hero;
     let live = c.live;
     div()
@@ -900,6 +1006,7 @@ fn bottom_row(c: &Footer, [left, right]: [f32; 2], add: AnyElement, go: AnyEleme
         .when(hero, |this| this.mb(px(BOTTOM_HERO_BELOW)))
         .child(add)
         .child(div().flex_1().min_w(px(COMPACT_PAD)))
+        .children(actions)
         .child(dictate_button(
             c,
             if live { "command-mic" } else { "ntp-mic" },
@@ -1051,6 +1158,8 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
     let next_emit = c.emit.clone();
     let previous_emit = c.emit.clone();
     let copy_emit = c.emit.clone();
+    let actions_open = panel.row_actions.is_some();
+    let action_input = panel.action_input.clone();
     let leaves_scope = panel.scope.is_some() && panel.typed().is_empty();
     let look = super::motion::look();
     let live = look.as_ref().is_none_or(|look| look.live);
@@ -1064,8 +1173,12 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
         None => (frame.left, frame.top, frame.width),
     };
     let clip = pose.as_ref().and_then(|pose| pose.clip);
+    let row_actions = live
+        .then(|| actions::panel(c, panel, actions::anchor(left, top, width)))
+        .flatten();
     crate::content::web_slot::page_hole_shell(surface(c, variant).id("command-panel"), radius)
         .debug_selector(|| "command-panel".into())
+        .key_context(crate::keybindings::COMMAND_PANEL_CONTEXT)
         .opacity_group()
         .absolute()
         .left(px(left))
@@ -1082,7 +1195,9 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .capture_action(move |_: &AcceptCompletion, window, cx| {
                     cx.stop_propagation();
-                    tab_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Tab)), window, cx);
+                    if !actions_open {
+                        tab_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Tab)), window, cx);
+                    }
                 })
                 .capture_action(move |_: &NextLine, window, cx| {
                     cx.stop_propagation();
@@ -1093,10 +1208,27 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
                     previous_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Previous)), window, cx);
                 })
                 .capture_action(move |_: &Copy, window, cx| {
-                    copy_emit.send(Msg::Panel(PanelMsg::Copying), window, cx);
+                    if !actions_open {
+                        copy_emit.send(Msg::Panel(PanelMsg::Copying), window, cx);
+                        return;
+                    }
+                    let selected = action_input.read(cx).selection();
+                    let focused =
+                        gpui::Focusable::focus_handle(action_input.read(cx), cx).is_focused(window);
+                    if focused && !selected.is_empty() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    copy_emit.send(
+                        Msg::Panel(PanelMsg::RowActions(RowActionsMsg::Run(
+                            crate::omnibox::row_actions::RowAction::CopyUrl,
+                        ))),
+                        window,
+                        cx,
+                    );
                 })
                 .capture_action(move |_: &Backspace, window, cx| {
-                    if leaves_scope {
+                    if leaves_scope && !actions_open {
                         cx.stop_propagation();
                         leave_emit.send(
                             Msg::Panel(PanelMsg::Key(PanelKey::LeaveScope)),
@@ -1130,6 +1262,7 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
                 .child(slots::popup(c, variant, panel, frame.width, live)),
         )
         .children(menu)
+        .children(row_actions)
         .into_any_element()
 }
 

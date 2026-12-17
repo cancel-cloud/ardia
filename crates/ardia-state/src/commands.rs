@@ -12,6 +12,7 @@ string_enum!(Command {
     RestoreClosed = "restoreClosed",
     ClearRecentlyClosed = "clearRecentlyClosed",
     FocusCommandBar = "focusCommandBar",
+    ShowActions = "showActions",
     CloseTab = "closeTab",
     CloseAllTabs = "closeAllTabs",
     CloseDuplicateTabs = "closeDuplicateTabs",
@@ -421,6 +422,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(Command::FocusCommandBar, "Open Command Bar")
         .keys(&["⌘L", "⌃F5"])
         .window(),
+    spec(Command::ShowActions, "Show Actions for Command Bar Result")
+        .symbol("ellipsis.circle")
+        .keys(&["⌘K"])
+        .window_off(),
     spec(Command::CloseTab, "Close Tab")
         .symbol("xmark")
         .keys(&["⌘W"])
@@ -939,6 +944,8 @@ mod tests {
         assert_eq!(Command::parse_id("nope"), None);
         assert!(Command::OpenSettings.is_app_wide());
         assert!(!Command::CloseAllTabs.allowed_in_little_ardia());
+        assert!(!Command::ShowActions.allowed_in_little_ardia());
+        assert_eq!(Command::ShowActions.spec().keys, &["⌘K"]);
         assert_eq!(
             Command::ToggleMinimalism.spec().toggles,
             Some("minimalismMode")
